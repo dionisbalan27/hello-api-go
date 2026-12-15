@@ -172,10 +172,19 @@ jobs:
         run: |
           FQDN=$(az containerapp show --name "$CONTAINER_APP" --resource-group "$AZURE_RESOURCE_GROUP" \
             --query properties.configuration.ingress.fqdn -o tsv)
+          # Tunggu revisi baru benar-benar jalan; sebelum itu trafik masih ke revisi lama
+          # sehingga endpoint baru bisa dijawab 404 walaupun /health sudah 200.
+          REV="$CONTAINER_APP--${GITHUB_SHA::8}"
+          for i in $(seq 1 24); do
+            STATE=$(az containerapp revision show --name "$CONTAINER_APP" --resource-group "$AZURE_RESOURCE_GROUP" --revision "$REV" --query properties.runningState -o tsv 2>/dev/null || echo unknown)
+            echo "revisi $REV: $STATE"
+            case "$STATE" in Running|RunningAtMaxScale) break;; Failed|Degraded) echo "::error::revisi $REV $STATE"; exit 1;; esac
+            sleep 5
+          done
           curl -fsS --retry 12 --retry-delay 5 --retry-all-errors "https://$FQDN$READINESS_PATH"
           curl -fsS "https://$FQDN/"
           echo; echo "== DB health =="
-          curl -fsS "https://$FQDN/health/db"
+          curl -fsS --retry 12 --retry-delay 5 --retry-all-errors "https://$FQDN/health/db"
           echo; echo "== notes =="
           ID=$(curl -fsS -X POST "https://$FQDN/notes" -H 'Content-Type: application/json' \
             -d "{\"title\":\"smoke ${GITHUB_SHA::8}\",\"body\":\"dari pipeline\"}" | jq -r .id)
