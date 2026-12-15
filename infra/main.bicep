@@ -29,6 +29,16 @@ param postgresAdminLogin string = 'pgadmin'
 @description('Nama database aplikasi')
 param postgresDatabaseName string = 'app'
 
+@description('Region PostgreSQL. Boleh beda dari resource group bila SKU tidak tersedia di region utama (SkuNotAvailable).')
+param postgresLocation string = location
+
+@description('SKU PostgreSQL, cek dengan: az postgres flexible-server list-skus --location <region>')
+param postgresSkuName string = 'Standard_B1ms'
+
+@description('Tier SKU PostgreSQL: Burstable, GeneralPurpose, atau MemoryOptimized')
+@allowed(['Burstable', 'GeneralPurpose', 'MemoryOptimized'])
+param postgresSkuTier string = 'Burstable'
+
 var suffix = uniqueString(resourceGroup().id)
 var tags = {
   app: appName
@@ -85,13 +95,15 @@ resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 // PostgreSQL Flexible Server: tier Burstable B1ms (paling murah; masuk kuota
 // gratis 12 bulan untuk akun baru). Akses publik hanya dari layanan Azure
 // (firewall 0.0.0.0) agar Container Apps bisa terhubung tanpa VNet.
+// Nama ikut hash region supaya pindah region (SkuNotAvailable) tidak bentrok
+// dengan server lama yang gagal; lokasi resource tidak bisa diubah di tempat.
 resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2023-06-01-preview' = {
-  name: 'pg-${appName}-${environmentName}-${suffix}'
-  location: location
+  name: 'pg-${appName}-${environmentName}-${take(uniqueString(resourceGroup().id, postgresLocation), 8)}'
+  location: postgresLocation
   tags: tags
   sku: {
-    name: 'Standard_B1ms'
-    tier: 'Burstable'
+    name: postgresSkuName
+    tier: postgresSkuTier
   }
   properties: {
     version: '16'
