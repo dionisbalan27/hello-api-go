@@ -22,6 +22,8 @@ az provider register --namespace Microsoft.App --wait
 az provider register --namespace Microsoft.ContainerRegistry --wait
 az provider register --namespace Microsoft.OperationalInsights --wait
 az provider register --namespace Microsoft.ManagedIdentity --wait
+az provider register --namespace Microsoft.DBforPostgreSQL --wait
+az provider register --namespace Microsoft.KeyVault --wait
 
 echo "==> resource group $RG ($LOCATION)"
 az group create --name "$RG" --location "$LOCATION" --tags app=$APP_NAME environment=$ENVIRONMENT --output none
@@ -79,6 +81,7 @@ Selesai. Isi secret ini di GitHub repo ${GITHUB_OWNER}/${GITHUB_REPO}
   AZURE_CLIENT_ID        = $CLIENT_ID
   AZURE_TENANT_ID        = $TENANT_ID
   AZURE_SUBSCRIPTION_ID  = $SUBSCRIPTION_ID
+  POSTGRES_ADMIN_PASSWORD = (buat sendiri, minimal 12 karakter, misalnya: openssl rand -base64 18)
 
 Lalu buat environment GitHub bernama "development" dan push ke branch ci/development.
 Resource group: $RG

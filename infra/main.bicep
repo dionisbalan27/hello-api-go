@@ -18,6 +18,17 @@ param containerImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
 @description('Port yang didengarkan container')
 param targetPort int = 3000
 
+@description('Password admin PostgreSQL. Dari GitHub secret POSTGRES_ADMIN_PASSWORD; disimpan ke Key Vault, tidak pernah ke log.')
+@secure()
+@minLength(12)
+param postgresAdminPassword string
+
+@description('Nama login admin PostgreSQL')
+param postgresAdminLogin string = 'pgadmin'
+
+@description('Nama database aplikasi')
+param postgresDatabaseName string = 'app'
+
 var suffix = uniqueString(resourceGroup().id)
 var tags = {
   app: appName
@@ -71,6 +82,96 @@ resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
+// PostgreSQL Flexible Server: tier Burstable B1ms (paling murah; masuk kuota
+// gratis 12 bulan untuk akun baru). Akses publik hanya dari layanan Azure
+// (firewall 0.0.0.0) agar Container Apps bisa terhubung tanpa VNet.
+resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2023-06-01-preview' = {
+  name: 'pg-${appName}-${environmentName}-${suffix}'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Standard_B1ms'
+    tier: 'Burstable'
+  }
+  properties: {
+    version: '16'
+    administratorLogin: postgresAdminLogin
+    administratorLoginPassword: postgresAdminPassword
+    storage: {
+      storageSizeGB: 32
+    }
+    backup: {
+      backupRetentionDays: 7
+      geoRedundantBackup: 'Disabled'
+    }
+    highAvailability: {
+      mode: 'Disabled'
+    }
+    authConfig: {
+      passwordAuth: 'Enabled'
+      activeDirectoryAuth: 'Disabled'
+    }
+  }
+}
+
+resource postgresAllowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2023-06-01-preview' = {
+  parent: postgres
+  name: 'AllowAzureServices'
+  properties: {
+    startIpAddress: '0.0.0.0'
+    endIpAddress: '0.0.0.0'
+  }
+}
+
+resource postgresDb 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2023-06-01-preview' = {
+  parent: postgres
+  name: postgresDatabaseName
+  properties: {
+    charset: 'UTF8'
+    collation: 'en_US.utf8'
+  }
+}
+
+// Key Vault (RBAC): menyimpan DATABASE_URL. Container app membacanya lewat
+// managed identity (role Key Vault Secrets User), jadi connection string tidak
+// pernah ditulis di env Bicep maupun di pipeline.
+// Nama maksimal 24 karakter dan global unik.
+resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: 'kv-${take(replace(appName, '-', ''), 10)}-${environmentName}-${take(suffix, 6)}'
+  location: location
+  tags: tags
+  properties: {
+    tenantId: subscription().tenantId
+    sku: {
+      family: 'A'
+      name: 'standard'
+    }
+    enableRbacAuthorization: true
+    enableSoftDelete: true
+    softDeleteRetentionInDays: 7
+  }
+}
+
+resource databaseUrlSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'database-url'
+  properties: {
+    value: 'postgres://${postgresAdminLogin}:${uriComponent(postgresAdminPassword)}@${postgres.properties.fullyQualifiedDomainName}:5432/${postgresDatabaseName}?sslmode=require'
+  }
+}
+
+var keyVaultSecretsUserRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
+
+resource keyVaultSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(keyVault.id, identity.id, keyVaultSecretsUserRoleId)
+  scope: keyVault
+  properties: {
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: keyVaultSecretsUserRoleId
+  }
+}
+
 // Container Apps environment: wadah bersama untuk satu atau lebih container app.
 resource containerEnv 'Microsoft.App/managedEnvironments@2023-05-01' = {
   name: 'cae-${appName}-${environmentName}'
@@ -113,6 +214,15 @@ resource containerApp 'Microsoft.App/containerApps@2023-05-01' = {
           identity: identity.id
         }
       ]
+      // Secret container app yang menunjuk ke Key Vault; nilainya ditarik oleh
+      // platform memakai managed identity saat revisi dibuat.
+      secrets: [
+        {
+          name: 'database-url'
+          keyVaultUrl: databaseUrlSecret.properties.secretUri
+          identity: identity.id
+        }
+      ]
     }
     template: {
       containers: [
@@ -126,6 +236,7 @@ resource containerApp 'Microsoft.App/containerApps@2023-05-01' = {
           env: [
             { name: 'APP_ENV', value: environmentName }
             { name: 'PORT', value: string(targetPort) }
+            { name: 'DATABASE_URL', secretRef: 'database-url' }
           ]
           probes: [
             {
@@ -167,6 +278,9 @@ resource containerApp 'Microsoft.App/containerApps@2023-05-01' = {
   }
   dependsOn: [
     acrPull
+    keyVaultSecretsUser
+    postgresAllowAzure
+    postgresDb
   ]
 }
 
@@ -175,3 +289,5 @@ output acrName string = acr.name
 output containerAppName string = containerApp.name
 output appUrl string = 'https://${containerApp.properties.configuration.ingress.fqdn}'
 output logAnalyticsWorkspaceId string = logAnalytics.id
+output postgresHost string = postgres.properties.fullyQualifiedDomainName
+output keyVaultName string = keyVault.name

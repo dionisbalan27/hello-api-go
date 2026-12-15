@@ -95,6 +95,7 @@ Nilai `ownerId` dan `repoId` terlihat di log step `azure/login` yang gagal, atau
 ## 4. Secret dan environment di GitHub
 
 1. Repo → Settings → Secrets and variables → Actions → **New repository secret**, tiga kali: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` dengan nilai dari bootstrap. Ketiganya hanya pengenal, bukan rahasia; tidak ada password atau client secret di mana pun karena login memakai OIDC.
+   Tambah satu lagi, `POSTGRES_ADMIN_PASSWORD`: password admin PostgreSQL yang kamu buat sendiri (minimal 12 karakter, `openssl rand -base64 18`). Pipeline meneruskannya ke Bicep sebagai parameter `@secure()`, Bicep menyimpannya ke Key Vault sebagai bagian `database-url`, dan container app membacanya lewat managed identity. Nilainya tidak pernah muncul di log. Ganti password berarti ganti secret ini lalu jalankan pipeline lagi; Bicep memperbarui server dan Key Vault sekaligus.
 2. Repo → Settings → Environments → **New environment** bernama `development`. Tidak perlu isi apa pun. Nama ini harus sama dengan `environment: development` di workflow dan dengan subject federated credential.
 
 ## 5. Menjalankan pipeline
@@ -135,7 +136,9 @@ Semua di resource group `rg-hello-api-go-dev`, didefinisikan di `infra/main.bice
 | Azure Container Registry (Basic) | `acrhelloapigo<hash>` | menyimpan image, admin user mati |
 | User-assigned managed identity | `id-hello-api-go-dev` | identitas container app, role AcrPull di ACR |
 | Container Apps environment | `cae-hello-api-go-dev` | lingkungan jalan container |
-| Container App | `hello-api-go-dev` | ingress HTTPS port 3000, probe `/health`, scale 0 sampai 1 |
+| Container App | `hello-api-go-dev` | ingress HTTPS port 3000, probe `/health`, scale 0 sampai 1, env `DATABASE_URL` dari secret Key Vault |
+| PostgreSQL Flexible Server | `pg-hello-api-go-dev-<hash>` | B1ms, PostgreSQL 16, database `app`, firewall hanya layanan Azure |
+| Key Vault | `kv-helloapigo-dev-<hash>` | RBAC, secret `database-url`; identity punya role Key Vault Secrets User |
 
 Di Entra ID: app registration `github-hello-api-go-dev` dengan empat federated credential.
 
@@ -151,7 +154,9 @@ Untuk environment `prod`: jalankan `bootstrap.sh <owner> <repo> prod`, buat envi
 - ACR Basic sekitar USD 5 per bulan; untuk akun baru, tier Standard gratis 12 bulan.
 - Log Analytics gratis sampai 5 GB per bulan.
 - Pasang budget alert di Cost Management → Budgets, misalnya USD 5.
-- Hapus semuanya: `az group delete --name rg-hello-api-go-dev --yes` di Cloud Shell, lalu hapus app registration di Entra ID → App registrations.
+- PostgreSQL B1ms tidak bisa berhenti otomatis seperti container; sekitar USD 13 per bulan di luar kuota gratis. Kalau sedang tidak dipakai berhari-hari: `az postgres flexible-server stop --name <nama> --resource-group rg-hello-api-go-dev` (maksimal 7 hari, lalu menyala sendiri).
+- Hapus semuanya: `az group delete --name rg-hello-api-go-dev --yes` di Cloud Shell, lalu `az keyvault purge --name <nama-kv>` (soft delete 7 hari; tanpa purge, deploy ulang dengan nama sama gagal), lalu hapus app registration di Entra ID → App registrations.
+- Deploy pertama kali bisa gagal di container app dengan pesan secret Key Vault tidak bisa ditarik, karena role Key Vault Secrets User butuh sekitar satu menit untuk tersebar. Jalankan ulang job (Re-run failed jobs); run kedua lewat.
 
 ## 9. Ringkasan kesalahan dan perbaikannya
 
