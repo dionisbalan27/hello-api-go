@@ -24,6 +24,8 @@ Setiap merge ke branch `ci/development` otomatis menjalankan test, build image, 
             ┌──────────────────── Azure: rg-hello-api-go-dev ────────────────────┐
             │  Log Analytics ◀── Container Apps Environment ── Container App     │
             │  Azure Container Registry ◀── AcrPull ── User-assigned Identity    │
+            │  Key Vault (database-url) ◀── Secrets User ──┘                     │
+            │  PostgreSQL Flexible Server ◀── DATABASE_URL ── Container App      │
             └────────────────────────────────────────────────────────────────────┘
                                                              │
                                             https://hello-api-go-dev.<hash>.<region>.azurecontainerapps.io
@@ -38,6 +40,8 @@ Setiap merge ke branch `ci/development` otomatis menjalankan test, build image, 
 | User-assigned Managed Identity | Identitas container app untuk `AcrPull`                    | Tidak ada kredensial registry yang disimpan di app maupun pipeline                           |
 | Log Analytics                  | Log stdout/stderr container dan metrik environment         | Observability bawaan Container Apps; query dengan KQL di portal                              |
 | Microsoft Entra app + OIDC     | Identitas GitHub Actions, role terbatas di resource group  | Federated credential: GitHub menukar token OIDC ke Azure, tanpa client secret di GitHub      |
+| Azure Database for PostgreSQL  | Flexible Server B1ms, PostgreSQL 16, database `app`        | Postgres terkelola paling murah; akses publik dibatasi ke layanan Azure lewat firewall       |
+| Azure Key Vault (RBAC)         | Menyimpan secret `database-url`                            | Container app menarik secret lewat managed identity (Key Vault Secrets User); connection string tidak ada di env Bicep maupun log pipeline |
 | Bicep                          | Mendefinisikan semua resource di atas                      | IaC resmi Azure, idempoten, dijalankan pipeline sehingga infra ikut ter-review lewat PR      |
 
 ## Endpoint
@@ -46,8 +50,16 @@ Setiap merge ke branch `ci/development` otomatis menjalankan test, build image, 
 | ------ | --------- | ------------------------------------------------- |
 | GET    | `/`       | `{"message":"Hello World","environment":"dev",…}` |
 | GET    | `/health` | `{"status":"OK"}`, dipakai probe readiness/liveness |
+| GET    | `/health/db` | `{"db":"ok"}` bila PostgreSQL terjangkau, 503 bila tidak |
+| GET    | `/notes`  | daftar note, id terbaru di atas                   |
+| POST   | `/notes`  | body `{"title","body"}`, 201 + header `Location`; 400 bila title kosong atau > 100 |
+| GET    | `/notes/{id}` | detail, 404 bila tidak ada                    |
+| DELETE | `/notes/{id}` | 204, atau 404 bila tidak ada                  |
 
-Port dari env `PORT` (default 3000), nama environment dari `APP_ENV`.
+Port dari env `PORT` (default 3000), nama environment dari `APP_ENV`. `DATABASE_URL`
+(format `postgres://user:pass@host:5432/db?sslmode=require`) mengaktifkan penyimpanan
+PostgreSQL; bila kosong, notes disimpan di memori proses. Tabel `notes` dibuat otomatis
+saat startup (`CREATE TABLE IF NOT EXISTS`).
 
 ## Pipeline (`.github/workflows/ci-development.yml`)
 
@@ -70,16 +82,21 @@ Padanan dengan pipeline GitLab CI + Kubernetes pada umumnya: `.gitlab-ci.yml` �
    ```
 
    Skrip hanya membuat yang tidak bisa dibuat pipeline sendiri: resource group `rg-hello-api-go-dev` dan app registration GitHub dengan federated credential untuk branch `ci/development` dan environment `development`, role Contributor + User Access Administrator terbatas di resource group itu. Nilai `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` dicetak di akhir.
-3. Di GitHub: Settings → Secrets and variables → Actions, isi tiga secret itu. Settings → Environments, buat `development`.
-4. Push ke `ci/development`. Run pertama membuat ACR, environment, identity, container app (image quickstart), lalu mengganti ke image hasil build. URL tercetak di summary job `deploy`.
+3. Di GitHub: Settings → Secrets and variables → Actions, isi tiga secret itu plus `POSTGRES_ADMIN_PASSWORD` (buat sendiri, minimal 12 karakter, misalnya `openssl rand -base64 18`; nilainya hanya hidup di GitHub secret dan Key Vault). Settings → Environments, buat `development`.
+4. Push ke `ci/development`. Run pertama membuat ACR, environment, identity, PostgreSQL, Key Vault, container app (image quickstart), lalu mengganti ke image hasil build. URL tercetak di summary job `deploy`, dan smoke test memastikan `/health/db` serta `POST`/`GET`/`DELETE /notes` jalan.
 
 ## Jalankan lokal
 
 ```
 go test ./...
-go run .
+go run .                       # tanpa DATABASE_URL: notes di memori
 curl http://localhost:3000/
+curl -X POST http://localhost:3000/notes -H 'Content-Type: application/json' -d '{"title":"coba","body":"isi"}'
+curl http://localhost:3000/notes
 ```
+
+Dengan PostgreSQL lokal: `DATABASE_URL=postgres://postgres:pass@localhost:5432/app?sslmode=disable go run .`
+dan `TEST_DATABASE_URL=...` untuk menjalankan tes store PostgreSQL (tanpa itu tes tersebut di-skip).
 
 Dengan Docker:
 
@@ -90,11 +107,12 @@ docker run --rm -p 3000:3000 hello-api-go
 
 ## Biaya
 
-Container Apps consumption plan punya kuota gratis bulanan (180.000 vCPU-detik, 360.000 GiB-detik, 2 juta request); `minReplicas: 0` untuk dev membuat container berhenti saat tidak ada trafik. ACR Basic sekitar USD 5 per bulan, Log Analytics gratis sampai 5 GB per bulan. Hapus semuanya dengan `az group delete --name rg-hello-api-go-dev`.
+Container Apps consumption plan punya kuota gratis bulanan (180.000 vCPU-detik, 360.000 GiB-detik, 2 juta request); `minReplicas: 0` untuk dev membuat container berhenti saat tidak ada trafik. ACR Basic sekitar USD 5 per bulan, Log Analytics gratis sampai 5 GB per bulan. PostgreSQL Flexible Server B1ms sekitar USD 13 per bulan plus storage 32 GB sekitar USD 4 (akun baru dapat 750 jam B1ms gratis selama 12 bulan); server tidak bisa scale ke nol, jadi ini komponen termahal. Key Vault standard hampir gratis (per 10.000 operasi). Hapus semuanya dengan `az group delete --name rg-hello-api-go-dev`, lalu `az keyvault purge --name <nama-kv>` karena Key Vault punya soft delete 7 hari dan namanya tetap terpakai sampai di-purge.
 
 ## Pengembangan berikutnya
 
 - Environment `prod` dengan parameter `environmentName=prod` (min 1 replica, max 3) dan approval manual di environment GitHub.
 - Application Insights lewat OpenTelemetry untuk trace dan metrik aplikasi.
-- Key Vault untuk rahasia aplikasi, dibaca lewat managed identity yang sama.
+- API Management di depan container app: import OpenAPI, policy rate limit dan API key.
+- Migrasi skema sebagai langkah deploy terpisah (bukan `CREATE TABLE IF NOT EXISTS` saat startup) begitu ada lebih dari satu replika.
 - Custom domain dan sertifikat terkelola di Container Apps.

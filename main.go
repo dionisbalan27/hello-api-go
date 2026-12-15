@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -15,10 +16,11 @@ type helloResponse struct {
 	Time        time.Time `json:"time"`
 }
 
-func newRouter() http.Handler {
+func newRouter(store NoteStore) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", helloHandler)
 	mux.HandleFunc("GET /health", healthHandler)
+	noteHandler{store: store}.register(mux)
 	return mux
 }
 
@@ -52,10 +54,31 @@ func env(key, fallback string) string {
 	return fallback
 }
 
+// newStore memilih penyimpanan: PostgreSQL bila DATABASE_URL diisi (di Azure
+// nilainya datang dari Key Vault lewat secret container app), selain itu memori.
+func newStore(ctx context.Context) (NoteStore, func()) {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		log.Printf("DATABASE_URL kosong, notes disimpan di memori")
+		return newMemNoteStore(), func() {}
+	}
+	store, err := newPGNoteStore(ctx, databaseURL)
+	if err != nil {
+		log.Fatalf("postgres: %v", err)
+	}
+	log.Printf("notes disimpan di PostgreSQL")
+	return store, store.Close
+}
+
 func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	store, closeStore := newStore(ctx)
+	cancel()
+	defer closeStore()
+
 	addr := ":" + env("PORT", "3000")
 	log.Printf("hello-api-go listening on %s", addr)
-	if err := http.ListenAndServe(addr, newRouter()); err != nil {
+	if err := http.ListenAndServe(addr, newRouter(store)); err != nil {
 		log.Fatal(err)
 	}
 }

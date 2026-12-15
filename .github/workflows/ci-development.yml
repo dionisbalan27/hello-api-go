@@ -24,7 +24,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: false
       - run: gofmt -l . && test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test ./...
@@ -41,12 +40,13 @@ jobs:
           CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          PG_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
         run: |
-          if [ -n "$CLIENT_ID" ] && [ -n "$TENANT_ID" ] && [ -n "$SUBSCRIPTION_ID" ]; then
+          if [ -n "$CLIENT_ID" ] && [ -n "$TENANT_ID" ] && [ -n "$SUBSCRIPTION_ID" ] && [ -n "$PG_PASSWORD" ]; then
             echo "azure_ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "azure_ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Secret AZURE_* belum diisi; job infra, build-push dan deploy dilewati."
+            echo "::notice::Secret AZURE_* atau POSTGRES_ADMIN_PASSWORD belum diisi; job infra, build-push dan deploy dilewati."
           fi
 
   infra:
@@ -72,13 +72,15 @@ jobs:
           az extension add --name containerapp --upgrade --only-show-errors
           # Registrasi provider adalah aksi level subscription (dilakukan sekali oleh bootstrap.sh);
           # identitas pipeline hanya punya hak di resource group, jadi di sini cukup diperiksa.
-          for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.OperationalInsights Microsoft.ManagedIdentity; do
+          for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.OperationalInsights Microsoft.ManagedIdentity Microsoft.DBforPostgreSQL Microsoft.KeyVault; do
             state=$(az provider show --namespace "$ns" --query registrationState -o tsv 2>/dev/null || echo unknown)
             echo "$ns: $state"
             [ "$state" = "Registered" ] || echo "::warning::Provider $ns belum Registered; jalankan 'az provider register --namespace $ns --wait' sebagai pemilik subscription."
           done
       - name: Deploy Bicep
         id: deploy
+        env:
+          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
         run: |
           # Image yang sedang jalan dipertahankan agar deploy infra tidak mengembalikan app ke image quickstart.
           CURRENT_IMAGE=$(az containerapp show --name "$APP_NAME-$ENVIRONMENT" --resource-group "$AZURE_RESOURCE_GROUP" \
@@ -89,7 +91,7 @@ jobs:
             --name "infra-${GITHUB_SHA::8}" \
             --resource-group "$AZURE_RESOURCE_GROUP" \
             --template-file infra/main.bicep \
-            --parameters $PARAMS \
+            --parameters $PARAMS postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
             --query properties.outputs -o json > outputs.json
           echo "acr_login_server=$(jq -r .acrLoginServer.value outputs.json)" >> "$GITHUB_OUTPUT"
           echo "container_app=$(jq -r .containerAppName.value outputs.json)" >> "$GITHUB_OUTPUT"
@@ -166,3 +168,10 @@ jobs:
             --query properties.configuration.ingress.fqdn -o tsv)
           curl -fsS --retry 12 --retry-delay 5 --retry-all-errors "https://$FQDN$READINESS_PATH"
           curl -fsS "https://$FQDN/"
+          echo; echo "== DB health =="
+          curl -fsS "https://$FQDN/health/db"
+          echo; echo "== notes =="
+          ID=$(curl -fsS -X POST "https://$FQDN/notes" -H 'Content-Type: application/json' \
+            -d "{\"title\":\"smoke ${GITHUB_SHA::8}\",\"body\":\"dari pipeline\"}" | jq -r .id)
+          curl -fsS "https://$FQDN/notes/$ID"
+          curl -fsS -o /dev/null -w "delete: %{http_code}\n" -X DELETE "https://$FQDN/notes/$ID"
