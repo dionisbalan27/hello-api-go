@@ -71,7 +71,7 @@ resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-// Container Apps environment : wadah bersama untuk satu atau lebih container app.
+// Container Apps environment: wadah bersama untuk satu atau lebih container app.
 resource containerEnv 'Microsoft.App/managedEnvironments@2023-05-01' = {
   name: 'cae-${appName}-${environmentName}'
   location: location

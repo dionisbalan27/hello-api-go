@@ -58,7 +58,7 @@ Port dari env `PORT` (default 3000), nama environment dari `APP_ENV`.
 | `build-push` | Build Dockerfile, push ke ACR dengan tag `<sha8>` dan `development`, cache layer di GitHub.          |
 | `deploy`     | `az containerapp update --image <acr>/hello-api-go:<sha8>` lalu smoke test `/health` dan `/`.        |
 
-Padanan dengan pipeline GitLab CI + Kubernetes pada umumnya: `.gitlab-ci.yml` ⇄ workflow ini; registry container lain ⇄ ACR; Helm upgrade ⇄ `az containerapp update`; `READINESS_PATH: /health` ⇄ probe di Bicep.
+Padanan dengan pipeline GitLab CI + Kubernetes pada umumnya: `.gitlab-ci.yml` ⇄ workflow ini; registry container lain ⇄ ACR; Helm upgrade ⇄ `az containerapp update`; readiness path ⇄ probe di Bicep.
 
 ## Setup sekali jalan
 
