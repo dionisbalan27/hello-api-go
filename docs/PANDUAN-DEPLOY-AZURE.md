@@ -156,6 +156,7 @@ Untuk environment `prod`: jalankan `bootstrap.sh <owner> <repo> prod`, buat envi
 - Pasang budget alert di Cost Management → Budgets, misalnya USD 5.
 - PostgreSQL B1ms tidak bisa berhenti otomatis seperti container; sekitar USD 13 per bulan di luar kuota gratis. Kalau sedang tidak dipakai berhari-hari: `az postgres flexible-server stop --name <nama> --resource-group rg-hello-api-go-dev` (maksimal 7 hari, lalu menyala sendiri).
 - Hapus semuanya: `az group delete --name rg-hello-api-go-dev --yes` di Cloud Shell, lalu `az keyvault purge --name <nama-kv>` (soft delete 7 hari; tanpa purge, deploy ulang dengan nama sama gagal), lalu hapus app registration di Entra ID → App registrations.
+- `SkuNotAvailable` pada PostgreSQL walaupun `list-skus` mencantumkan SKU itu: pembatasan kapasitas untuk subscription (umum pada free trial). Ganti `POSTGRES_LOCATION` di workflow ke region lain (East Asia, Japan East, Central India); nama server ikut hash region sehingga tidak bentrok. Hapus server yang gagal: `az postgres flexible-server delete --resource-group rg-hello-api-go-dev --name <nama> --yes`.
 - Deploy pertama kali bisa gagal di container app dengan pesan secret Key Vault tidak bisa ditarik, karena role Key Vault Secrets User butuh sekitar satu menit untuk tersebar. Jalankan ulang job (Re-run failed jobs); run kedua lewat.
 
 ## 9. Ringkasan kesalahan dan perbaikannya

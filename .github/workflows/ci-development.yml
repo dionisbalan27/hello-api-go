@@ -12,6 +12,11 @@ env:
   AZURE_RESOURCE_GROUP: rg-hello-api-go-dev
   SERVICE_PORT: "3000"
   READINESS_PATH: /health
+  # PostgreSQL: SKU/region yang tersedia untuk subscription ini. Subscription
+  # trial ditolak SkuNotAvailable untuk B1ms di southeastasia, jadi dipakai eastasia.
+  POSTGRES_LOCATION: eastasia
+  POSTGRES_SKU: Standard_B1ms
+  POSTGRES_TIER: Burstable
 
 permissions:
   contents: read
@@ -86,6 +91,7 @@ jobs:
           CURRENT_IMAGE=$(az containerapp show --name "$APP_NAME-$ENVIRONMENT" --resource-group "$AZURE_RESOURCE_GROUP" \
             --query "properties.template.containers[0].image" -o tsv 2>/dev/null || true)
           PARAMS="environmentName=$ENVIRONMENT appName=$APP_NAME targetPort=$SERVICE_PORT"
+          PARAMS="$PARAMS postgresLocation=$POSTGRES_LOCATION postgresSkuName=$POSTGRES_SKU postgresSkuTier=$POSTGRES_TIER"
           if [ -n "$CURRENT_IMAGE" ]; then PARAMS="$PARAMS containerImage=$CURRENT_IMAGE"; fi
           az deployment group create \
             --name "infra-${GITHUB_SHA::8}" \
