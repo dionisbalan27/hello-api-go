@@ -139,7 +139,7 @@ jobs:
       - id: meta
         run: echo "image=${{ needs.infra.outputs.acr_login_server }}/$APP_NAME:${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           push: true
