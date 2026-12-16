@@ -74,7 +74,7 @@ jobs:
       acr_login_server: ${{ steps.deploy.outputs.acr_login_server }}
       container_app: ${{ steps.deploy.outputs.container_app }}
       apim_gateway_url: ${{ steps.deploy.outputs.apim_gateway_url }}
-      apim_subscription_id: ${{ steps.deploy.outputs.apim_subscription_id }}
+      apim_name: ${{ steps.deploy.outputs.apim_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: azure/login@v2
@@ -115,7 +115,7 @@ jobs:
           echo "acr_login_server=$(jq -r .acrLoginServer.value outputs.json)" >> "$GITHUB_OUTPUT"
           echo "container_app=$(jq -r .containerAppName.value outputs.json)" >> "$GITHUB_OUTPUT"
           echo "apim_gateway_url=$(jq -r .apimGatewayUrl.value outputs.json)" >> "$GITHUB_OUTPUT"
-          echo "apim_subscription_id=$(jq -r .apimSubscriptionId.value outputs.json)" >> "$GITHUB_OUTPUT"
+          echo "apim_name=$(jq -r .apimName.value outputs.json)" >> "$GITHUB_OUTPUT"
           echo "app_url=$(jq -r .appUrl.value outputs.json)" >> "$GITHUB_OUTPUT"
 
   build-push:
@@ -208,10 +208,13 @@ jobs:
       - name: Smoke test via API Management
         env:
           GATEWAY: ${{ needs.infra.outputs.apim_gateway_url }}
-          SUBSCRIPTION_ID: ${{ needs.infra.outputs.apim_subscription_id }}
+          APIM_NAME: ${{ needs.infra.outputs.apim_name }}
         run: |
           # Subscription key dibaca lewat listSecrets; tidak dicetak ke log.
-          KEY=$(az rest --method post --url "https://management.azure.com${SUBSCRIPTION_ID}/listSecrets?api-version=2023-05-01-preview" --query primaryKey -o tsv)
+          # Resource ID disusun di sini: output job yang memuat subscription id Azure dibuang GitHub karena dianggap secret.
+          SUB_ID=$(az account show --query id -o tsv)
+          APIM_SUB="/subscriptions/$SUB_ID/resourceGroups/$AZURE_RESOURCE_GROUP/providers/Microsoft.ApiManagement/service/$APIM_NAME/subscriptions/dev-key"
+          KEY=$(az rest --method post --url "https://management.azure.com${APIM_SUB}/listSecrets?api-version=2023-05-01-preview" --query primaryKey -o tsv)
           echo "::add-mask::$KEY"
           echo "tanpa key (harus 401): $(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY/health")"
           curl -fsS --retry 6 --retry-delay 10 --retry-all-errors -H "x-api-key: $KEY" "$GATEWAY/health"
