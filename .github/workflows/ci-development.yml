@@ -65,6 +65,8 @@ jobs:
     outputs:
       acr_login_server: ${{ steps.deploy.outputs.acr_login_server }}
       container_app: ${{ steps.deploy.outputs.container_app }}
+      apim_gateway_url: ${{ steps.deploy.outputs.apim_gateway_url }}
+      apim_subscription_id: ${{ steps.deploy.outputs.apim_subscription_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: azure/login@v2
@@ -77,7 +79,7 @@ jobs:
           az extension add --name containerapp --upgrade --only-show-errors
           # Registrasi provider adalah aksi level subscription (dilakukan sekali oleh bootstrap.sh);
           # identitas pipeline hanya punya hak di resource group, jadi di sini cukup diperiksa.
-          for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.OperationalInsights Microsoft.ManagedIdentity Microsoft.DBforPostgreSQL Microsoft.KeyVault; do
+          for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.OperationalInsights Microsoft.ManagedIdentity Microsoft.DBforPostgreSQL Microsoft.KeyVault Microsoft.ApiManagement Microsoft.Insights; do
             state=$(az provider show --namespace "$ns" --query registrationState -o tsv 2>/dev/null || echo unknown)
             echo "$ns: $state"
             [ "$state" = "Registered" ] || echo "::warning::Provider $ns belum Registered; jalankan 'az provider register --namespace $ns --wait' sebagai pemilik subscription."
@@ -86,12 +88,15 @@ jobs:
         id: deploy
         env:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
         run: |
           # Image yang sedang jalan dipertahankan agar deploy infra tidak mengembalikan app ke image quickstart.
           CURRENT_IMAGE=$(az containerapp show --name "$APP_NAME-$ENVIRONMENT" --resource-group "$AZURE_RESOURCE_GROUP" \
             --query "properties.template.containers[0].image" -o tsv 2>/dev/null || true)
           PARAMS="environmentName=$ENVIRONMENT appName=$APP_NAME targetPort=$SERVICE_PORT"
           PARAMS="$PARAMS postgresLocation=$POSTGRES_LOCATION postgresSkuName=$POSTGRES_SKU postgresSkuTier=$POSTGRES_TIER"
+          # Email alert dari repository variable ALERT_EMAIL (Settings > Secrets and variables > Actions > Variables); boleh kosong.
+          PARAMS="$PARAMS alertEmail=$ALERT_EMAIL"
           if [ -n "$CURRENT_IMAGE" ]; then PARAMS="$PARAMS containerImage=$CURRENT_IMAGE"; fi
           az deployment group create \
             --name "infra-${GITHUB_SHA::8}" \
@@ -101,6 +106,8 @@ jobs:
             --query properties.outputs -o json > outputs.json
           echo "acr_login_server=$(jq -r .acrLoginServer.value outputs.json)" >> "$GITHUB_OUTPUT"
           echo "container_app=$(jq -r .containerAppName.value outputs.json)" >> "$GITHUB_OUTPUT"
+          echo "apim_gateway_url=$(jq -r .apimGatewayUrl.value outputs.json)" >> "$GITHUB_OUTPUT"
+          echo "apim_subscription_id=$(jq -r .apimSubscriptionId.value outputs.json)" >> "$GITHUB_OUTPUT"
           echo "app_url=$(jq -r .appUrl.value outputs.json)" >> "$GITHUB_OUTPUT"
 
   build-push:
@@ -190,3 +197,17 @@ jobs:
             -d "{\"title\":\"smoke ${GITHUB_SHA::8}\",\"body\":\"dari pipeline\"}" | jq -r .id)
           curl -fsS "https://$FQDN/notes/$ID"
           curl -fsS -o /dev/null -w "delete: %{http_code}\n" -X DELETE "https://$FQDN/notes/$ID"
+      - name: Smoke test via API Management
+        env:
+          GATEWAY: ${{ needs.infra.outputs.apim_gateway_url }}
+          SUBSCRIPTION_ID: ${{ needs.infra.outputs.apim_subscription_id }}
+        run: |
+          # Subscription key dibaca lewat listSecrets; tidak dicetak ke log.
+          KEY=$(az rest --method post --url "https://management.azure.com${SUBSCRIPTION_ID}/listSecrets?api-version=2023-05-01-preview" --query primaryKey -o tsv)
+          echo "::add-mask::$KEY"
+          echo "tanpa key (harus 401): $(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY/health")"
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors -H "x-api-key: $KEY" "$GATEWAY/health"
+          echo; curl -fsS -H "x-api-key: $KEY" "$GATEWAY/health/db"
+          echo; curl -fsS -H "x-api-key: $KEY" "$GATEWAY/notes"
+          echo; echo "## API Management" >> "$GITHUB_STEP_SUMMARY"
+          echo "- gateway: $GATEWAY (header x-api-key wajib)" >> "$GITHUB_STEP_SUMMARY"

@@ -139,6 +139,8 @@ Semua di resource group `rg-hello-api-go-dev`, didefinisikan di `infra/main.bice
 | Container App | `hello-api-go-dev` | ingress HTTPS port 3000, probe `/health`, scale 0 sampai 1, env `DATABASE_URL` dari secret Key Vault |
 | PostgreSQL Flexible Server | `pg-hello-api-go-dev-<hash>` | B1ms, PostgreSQL 16, database `app`, firewall hanya layanan Azure |
 | Key Vault | `kv-helloapigo-dev-<hash>` | RBAC, secret `database-url`; identity punya role Key Vault Secrets User |
+| API Management (Consumption) | `apim-hello-api-go-dev-<hash>` | API `hello-api-go` dari `openapi.json`, product `dev`, subscription `dev-key`, policy `infra/apim-policy.xml` |
+| Action group + 3 metric alert | `ag-hello-api-go-dev`, `alert-hello-api-go-dev-*` | CPU app, 5xx, CPU PostgreSQL; email dari variable `ALERT_EMAIL` |
 
 Di Entra ID: app registration `github-hello-api-go-dev` dengan empat federated credential.
 
@@ -156,6 +158,7 @@ Untuk environment `prod`: jalankan `bootstrap.sh <owner> <repo> prod`, buat envi
 - Pasang budget alert di Cost Management → Budgets, misalnya USD 5.
 - PostgreSQL B1ms tidak bisa berhenti otomatis seperti container; sekitar USD 13 per bulan di luar kuota gratis. Kalau sedang tidak dipakai berhari-hari: `az postgres flexible-server stop --name <nama> --resource-group rg-hello-api-go-dev` (maksimal 7 hari, lalu menyala sendiri).
 - Hapus semuanya: `az group delete --name rg-hello-api-go-dev --yes` di Cloud Shell, lalu `az keyvault purge --name <nama-kv>` (soft delete 7 hari; tanpa purge, deploy ulang dengan nama sama gagal), lalu hapus app registration di Entra ID → App registrations.
+- Provider baru harus didaftarkan pemilik subscription sebelum resource jenis baru dibuat: `Microsoft.DBforPostgreSQL`, `Microsoft.KeyVault`, `Microsoft.ApiManagement`, `Microsoft.Insights` (`az provider register --namespace <ns> --wait`). Pipeline hanya memeriksa dan memberi peringatan.
 - `SkuNotAvailable` pada PostgreSQL walaupun `list-skus` mencantumkan SKU itu: pembatasan kapasitas untuk subscription (umum pada free trial). Ganti `POSTGRES_LOCATION` di workflow ke region lain (East Asia, Japan East, Central India); nama server ikut hash region sehingga tidak bentrok. Hapus server yang gagal: `az postgres flexible-server delete --resource-group rg-hello-api-go-dev --name <nama> --yes`.
 - Deploy pertama kali bisa gagal di container app dengan pesan secret Key Vault tidak bisa ditarik, karena role Key Vault Secrets User butuh sekitar satu menit untuk tersebar. Jalankan ulang job (Re-run failed jobs); run kedua lewat.
 

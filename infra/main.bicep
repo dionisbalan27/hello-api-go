@@ -39,6 +39,9 @@ param postgresSkuName string = 'Standard_B1ms'
 @allowed(['Burstable', 'GeneralPurpose', 'MemoryOptimized'])
 param postgresSkuTier string = 'Burstable'
 
+@description('Email penerima alert Azure Monitor dan publisher APIM. Kosong = alert tanpa email (hanya tercatat di portal).')
+param alertEmail string = ''
+
 var suffix = uniqueString(resourceGroup().id)
 var tags = {
   app: appName
@@ -296,6 +299,218 @@ resource containerApp 'Microsoft.App/containerApps@2023-05-01' = {
   ]
 }
 
+// ---------------------------------------------------------------------------
+// API Management (tier Consumption): gerbang di depan container app.
+// Consumption dipilih karena pay-per-call (1 juta panggilan pertama per bulan
+// gratis) dan terbentuk dalam hitungan menit, sehingga tetap layak dipakai
+// setelah masa trial. Tier Developer ~USD 50/bulan dan 30-45 menit provisioning.
+// ---------------------------------------------------------------------------
+resource apim 'Microsoft.ApiManagement/service@2023-05-01-preview' = {
+  name: 'apim-${appName}-${environmentName}-${take(suffix, 6)}'
+  location: location
+  tags: tags
+  sku: {
+    name: 'Consumption'
+    capacity: 0
+  }
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    publisherEmail: empty(alertEmail) ? 'noreply@example.com' : alertEmail
+    publisherName: appName
+  }
+}
+
+// API diimpor dari openapi.json yang sama dengan yang disajikan aplikasi di /openapi.json.
+// Subscription key dikirim lewat header x-api-key (atau query api-key).
+resource apimApi 'Microsoft.ApiManagement/service/apis@2023-05-01-preview' = {
+  parent: apim
+  name: appName
+  properties: {
+    displayName: appName
+    path: ''
+    protocols: ['https']
+    format: 'openapi+json'
+    value: loadTextContent('../openapi.json')
+    serviceUrl: 'https://${containerApp.properties.configuration.ingress.fqdn}'
+    subscriptionRequired: true
+    subscriptionKeyParameterNames: {
+      header: 'x-api-key'
+      query: 'api-key'
+    }
+  }
+}
+
+resource apimApiPolicy 'Microsoft.ApiManagement/service/apis/policies@2023-05-01-preview' = {
+  parent: apimApi
+  name: 'policy'
+  properties: {
+    format: 'rawxml'
+    value: loadTextContent('./apim-policy.xml')
+  }
+}
+
+// Product: paket akses yang berisi API ini; subscription key dibuat per product.
+resource apimProduct 'Microsoft.ApiManagement/service/products@2023-05-01-preview' = {
+  parent: apim
+  name: 'dev'
+  properties: {
+    displayName: 'dev'
+    description: 'Akses development ke ${appName}'
+    subscriptionRequired: true
+    approvalRequired: false
+    state: 'published'
+  }
+}
+
+resource apimProductApi 'Microsoft.ApiManagement/service/products/apis@2023-05-01-preview' = {
+  parent: apimProduct
+  name: apimApi.name
+}
+
+// Satu subscription key untuk pipeline dan uji manual. Nilainya dibaca lewat
+// listSecrets (tidak muncul di output deployment).
+resource apimSubscription 'Microsoft.ApiManagement/service/subscriptions@2023-05-01-preview' = {
+  parent: apim
+  name: 'dev-key'
+  properties: {
+    scope: apimProduct.id
+    displayName: 'dev-key'
+    state: 'active'
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Azure Monitor: action group (email) + tiga metric alert.
+// Alert dibuat di sini supaya ikut hidup lagi saat environment dibangun ulang.
+// ---------------------------------------------------------------------------
+resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
+  name: 'ag-${appName}-${environmentName}'
+  location: 'global'
+  tags: tags
+  properties: {
+    groupShortName: take('${environmentName}-alerts', 12)
+    enabled: true
+    emailReceivers: empty(alertEmail) ? [] : [
+      {
+        name: 'owner'
+        emailAddress: alertEmail
+        useCommonAlertSchema: true
+      }
+    ]
+  }
+}
+
+// CPU container app > 80% dari 0.25 vCPU (UsageNanoCores dalam nano-core) selama 5 menit.
+resource alertAppCpu 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'alert-${appName}-${environmentName}-cpu'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'CPU container app di atas 80% selama 5 menit'
+    severity: 2
+    enabled: true
+    scopes: [containerApp.id]
+    evaluationFrequency: 'PT1M'
+    windowSize: 'PT5M'
+    targetResourceType: 'Microsoft.App/containerApps'
+    targetResourceRegion: location
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'cpu'
+          criterionType: 'StaticThresholdCriterion'
+          metricNamespace: 'Microsoft.App/containerApps'
+          metricName: 'UsageNanoCores'
+          operator: 'GreaterThan'
+          threshold: 200000000
+          timeAggregation: 'Average'
+        }
+      ]
+    }
+    actions: [
+      { actionGroupId: actionGroup.id }
+    ]
+  }
+}
+
+// Lebih dari 5 respons 5xx dalam 5 menit.
+resource alertApp5xx 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'alert-${appName}-${environmentName}-5xx'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'Lebih dari 5 respons 5xx dalam 5 menit'
+    severity: 1
+    enabled: true
+    scopes: [containerApp.id]
+    evaluationFrequency: 'PT1M'
+    windowSize: 'PT5M'
+    targetResourceType: 'Microsoft.App/containerApps'
+    targetResourceRegion: location
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'http5xx'
+          criterionType: 'StaticThresholdCriterion'
+          metricNamespace: 'Microsoft.App/containerApps'
+          metricName: 'Requests'
+          operator: 'GreaterThan'
+          threshold: 5
+          timeAggregation: 'Total'
+          dimensions: [
+            {
+              name: 'statusCodeCategory'
+              operator: 'Include'
+              values: ['5xx']
+            }
+          ]
+        }
+      ]
+    }
+    actions: [
+      { actionGroupId: actionGroup.id }
+    ]
+  }
+}
+
+// CPU PostgreSQL > 80% selama 5 menit (padanan alert CPU node di Grafana).
+resource alertPgCpu 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'alert-${appName}-${environmentName}-pg-cpu'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'CPU PostgreSQL di atas 80% selama 5 menit'
+    severity: 2
+    enabled: true
+    scopes: [postgres.id]
+    evaluationFrequency: 'PT1M'
+    windowSize: 'PT5M'
+    targetResourceType: 'Microsoft.DBforPostgreSQL/flexibleServers'
+    targetResourceRegion: postgresLocation
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'pgcpu'
+          criterionType: 'StaticThresholdCriterion'
+          metricNamespace: 'Microsoft.DBforPostgreSQL/flexibleServers'
+          metricName: 'cpu_percent'
+          operator: 'GreaterThan'
+          threshold: 80
+          timeAggregation: 'Average'
+        }
+      ]
+    }
+    actions: [
+      { actionGroupId: actionGroup.id }
+    ]
+  }
+}
+
 output acrLoginServer string = acr.properties.loginServer
 output acrName string = acr.name
 output containerAppName string = containerApp.name
@@ -303,3 +518,5 @@ output appUrl string = 'https://${containerApp.properties.configuration.ingress.
 output logAnalyticsWorkspaceId string = logAnalytics.id
 output postgresHost string = postgres.properties.fullyQualifiedDomainName
 output keyVaultName string = keyVault.name
+output apimGatewayUrl string = apim.properties.gatewayUrl
+output apimSubscriptionId string = apimSubscription.id

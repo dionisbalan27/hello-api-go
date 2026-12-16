@@ -1,0 +1,79 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "hello-api-go",
+    "version": "1.0.0",
+    "description": "API latihan: hello, health, dan notes di PostgreSQL."
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "operationId": "hello",
+        "summary": "Hello",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Hello" } } } } }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Liveness",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } } } }
+      }
+    },
+    "/health/db": {
+      "get": {
+        "operationId": "healthDb",
+        "summary": "Koneksi database",
+        "responses": {
+          "200": { "description": "DB terjangkau", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DbStatus" } } } },
+          "503": { "description": "DB tidak terjangkau", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DbStatus" } } } }
+        }
+      }
+    },
+    "/notes": {
+      "get": {
+        "operationId": "listNotes",
+        "summary": "Daftar note, id terbaru di atas",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Note" } } } } } }
+      },
+      "post": {
+        "operationId": "createNote",
+        "summary": "Buat note",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateNote" } } } },
+        "responses": {
+          "201": { "description": "Dibuat, header Location menunjuk ke note", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Note" } } } },
+          "400": { "description": "Validasi gagal", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/notes/{id}": {
+      "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64", "minimum": 1 } } ],
+      "get": {
+        "operationId": "getNote",
+        "summary": "Detail note",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Note" } } } },
+          "404": { "description": "Tidak ada", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "delete": {
+        "operationId": "deleteNote",
+        "summary": "Hapus note",
+        "responses": {
+          "204": { "description": "Dihapus" },
+          "404": { "description": "Tidak ada", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Hello": { "type": "object", "properties": { "message": { "type": "string" }, "service": { "type": "string" }, "environment": { "type": "string" }, "time": { "type": "string", "format": "date-time" } } },
+      "Status": { "type": "object", "properties": { "status": { "type": "string", "example": "OK" } } },
+      "DbStatus": { "type": "object", "properties": { "db": { "type": "string", "enum": ["ok", "error"] } } },
+      "Note": { "type": "object", "required": ["id", "title", "body", "createdAt"], "properties": { "id": { "type": "integer", "format": "int64" }, "title": { "type": "string", "maxLength": 100 }, "body": { "type": "string" }, "createdAt": { "type": "string", "format": "date-time" } } },
+      "CreateNote": { "type": "object", "required": ["title"], "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 100 }, "body": { "type": "string" } } },
+      "Error": { "type": "object", "properties": { "error": { "type": "string" } } }
+    }
+  }
+}

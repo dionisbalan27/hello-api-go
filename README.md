@@ -42,6 +42,8 @@ Setiap merge ke branch `ci/development` otomatis menjalankan test, build image, 
 | Microsoft Entra app + OIDC     | Identitas GitHub Actions, role terbatas di resource group  | Federated credential: GitHub menukar token OIDC ke Azure, tanpa client secret di GitHub      |
 | Azure Database for PostgreSQL  | Flexible Server B1ms, PostgreSQL 16, database `app`        | Postgres terkelola paling murah; akses publik dibatasi ke layanan Azure lewat firewall       |
 | Azure Key Vault (RBAC)         | Menyimpan secret `database-url`                            | Container app menarik secret lewat managed identity (Key Vault Secrets User); connection string tidak ada di env Bicep maupun log pipeline |
+| API Management (Consumption)   | Gerbang API: subscription key `x-api-key`, rate limit, header | Pay-per-call, 1 juta panggilan pertama per bulan gratis, provisioning beberapa menit; tetap layak setelah trial. Tier Developer (~USD 50/bulan) hanya perlu bila ingin developer portal |
+| Azure Monitor (action group + metric alert) | Alert CPU container app, respons 5xx, CPU PostgreSQL | Padanan alert Grafana; dibuat lewat Bicep sehingga ikut hidup saat environment dibangun ulang |
 | Bicep                          | Mendefinisikan semua resource di atas                      | IaC resmi Azure, idempoten, dijalankan pipeline sehingga infra ikut ter-review lewat PR      |
 
 ## Endpoint
@@ -51,6 +53,7 @@ Setiap merge ke branch `ci/development` otomatis menjalankan test, build image, 
 | GET    | `/`       | `{"message":"Hello World","environment":"dev",…}` |
 | GET    | `/health` | `{"status":"OK"}`, dipakai probe readiness/liveness |
 | GET    | `/health/db` | `{"db":"ok"}` bila PostgreSQL terjangkau, 503 bila tidak |
+| GET    | `/openapi.json` | Spesifikasi OpenAPI 3.0, sumber yang sama dipakai Bicep untuk mengimpor API ke APIM |
 | GET    | `/notes`  | daftar note, id terbaru di atas                   |
 | POST   | `/notes`  | body `{"title","body"}`, 201 + header `Location`; 400 bila title kosong atau > 100 |
 | GET    | `/notes/{id}` | detail, 404 bila tidak ada                    |
@@ -85,6 +88,39 @@ Padanan dengan pipeline GitLab CI + Kubernetes pada umumnya: `.gitlab-ci.yml` �
 3. Di GitHub: Settings → Secrets and variables → Actions, isi tiga secret itu plus `POSTGRES_ADMIN_PASSWORD` (buat sendiri, minimal 12 karakter, misalnya `openssl rand -base64 18`; nilainya hanya hidup di GitHub secret dan Key Vault). Settings → Environments, buat `development`.
 4. Push ke `ci/development`. Run pertama membuat ACR, environment, identity, PostgreSQL, Key Vault, container app (image quickstart), lalu mengganti ke image hasil build. URL tercetak di summary job `deploy`, dan smoke test memastikan `/health/db` serta `POST`/`GET`/`DELETE /notes` jalan.
 
+## API Management
+
+Semua endpoint di atas juga tersedia lewat gateway APIM (URL ada di summary job `deploy`),
+dengan header `x-api-key` berisi subscription key product `dev`. Tanpa key: 401.
+Policy di `infra/apim-policy.xml`: rate limit 20 panggilan per 60 detik per key,
+header `X-Forwarded-Via` dan `X-Subscription-Id` ke backend, header `Server` dihapus dari respons.
+
+Ambil key (Cloud Shell, sebagai pemilik subscription):
+
+```
+RG=rg-hello-api-go-dev
+APIM=$(az apim list -g $RG --query "[0].name" -o tsv)
+az rest --method post --url "https://management.azure.com/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$RG/providers/Microsoft.ApiManagement/service/$APIM/subscriptions/dev-key/listSecrets?api-version=2023-05-01-preview" --query primaryKey -o tsv
+GATEWAY=$(az apim show -g $RG -n $APIM --query gatewayUrl -o tsv)
+curl -H "x-api-key: <key>" "$GATEWAY/notes"
+```
+
+Di portal: resource APIM → APIs → hello-api-go → tab Test untuk mencoba tiap operasi,
+dan → Subscriptions untuk melihat atau mengganti key.
+
+## Alert (Azure Monitor)
+
+| Alert | Kondisi | Severity |
+| --- | --- | --- |
+| `alert-hello-api-go-dev-cpu` | CPU container app > 80% dari 0.25 vCPU, rata-rata 5 menit | 2 |
+| `alert-hello-api-go-dev-5xx` | > 5 respons 5xx dalam 5 menit | 1 |
+| `alert-hello-api-go-dev-pg-cpu` | CPU PostgreSQL > 80%, rata-rata 5 menit | 2 |
+
+Semua menuju action group `ag-hello-api-go-dev`. Email penerima dari repository variable
+`ALERT_EMAIL` (GitHub → Settings → Secrets and variables → Actions → Variables); bila kosong,
+alert tetap tercatat di portal (Monitor → Alerts) tanpa email. Menguji alert 5xx: hentikan
+PostgreSQL (`az postgres flexible-server stop`) lalu panggil `/health/db` enam kali.
+
 ## Jalankan lokal
 
 ```
@@ -109,10 +145,29 @@ docker run --rm -p 3000:3000 hello-api-go
 
 Container Apps consumption plan punya kuota gratis bulanan (180.000 vCPU-detik, 360.000 GiB-detik, 2 juta request); `minReplicas: 0` untuk dev membuat container berhenti saat tidak ada trafik. ACR Basic sekitar USD 5 per bulan, Log Analytics gratis sampai 5 GB per bulan. PostgreSQL Flexible Server B1ms sekitar USD 13 per bulan plus storage 32 GB sekitar USD 4 (akun baru dapat 750 jam B1ms gratis selama 12 bulan); server tidak bisa scale ke nol, jadi ini komponen termahal. Key Vault standard hampir gratis (per 10.000 operasi). Hapus semuanya dengan `az group delete --name rg-hello-api-go-dev`, lalu `az keyvault purge --name <nama-kv>` karena Key Vault punya soft delete 7 hari dan namanya tetap terpakai sampai di-purge.
 
+## Setelah masa trial berakhir
+
+Tidak ada yang perlu "diselamatkan" dari Azure: seluruh environment adalah hasil dari
+`infra/main.bicep` + workflow, dan bisa dibangun ulang dalam sekitar 15 menit.
+
+| Tetap ada setelah trial | Hilang bersama subscription |
+| --- | --- |
+| Repo ini: kode, Bicep, policy APIM, workflow, dokumen | Semua resource di `rg-hello-api-go-dev` (container app, ACR dan image, Postgres dan datanya, Key Vault, APIM, alert) |
+| GitHub secret `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `POSTGRES_ADMIN_PASSWORD`, variable `ALERT_EMAIL` | GitHub secret `AZURE_SUBSCRIPTION_ID` (nilainya berubah bila subscription baru) |
+| Tenant Entra ID beserta app registration `github-hello-api-go-dev` dan federated credential-nya | Role assignment identitas itu di resource group |
+
+Dua jalur lanjut:
+
+1. **Upgrade subscription yang sama ke pay-as-you-go** (Cost Management → Upgrade). Resource dipulihkan, pipeline jalan tanpa perubahan. Kuota "12 bulan gratis" (termasuk 750 jam B1ms PostgreSQL) dan "selalu gratis" (Container Apps, APIM Consumption 1 juta panggilan, Log Analytics 5 GB) tetap berlaku dihitung dari tanggal pembuatan akun.
+2. **Subscription baru** (misalnya Azure for Students atau subscription lain): jalankan ulang `infra/bootstrap.sh <owner> hello-api-go dev` di Cloud Shell subscription itu, ganti secret `AZURE_SUBSCRIPTION_ID`, push ke `ci/development`. Bootstrap hanya menambah role di resource group baru; app registration dan federated credential yang lama dipakai lagi.
+
+Yang perlu diambil sebelum subscription mati, kalau memang dibutuhkan: data di tabel `notes`
+(`pg_dump` dari laptop setelah menambah IP di firewall), dan screenshot portal untuk catatan belajar.
+
 ## Pengembangan berikutnya
 
 - Environment `prod` dengan parameter `environmentName=prod` (min 1 replica, max 3) dan approval manual di environment GitHub.
 - Application Insights lewat OpenTelemetry untuk trace dan metrik aplikasi.
-- API Management di depan container app: import OpenAPI, policy rate limit dan API key.
+- Policy APIM lanjutan: validasi JWT (Entra ID), cache respons, transformasi header; developer portal perlu tier Developer.
 - Migrasi skema sebagai langkah deploy terpisah (bukan `CREATE TABLE IF NOT EXISTS` saat startup) begitu ada lebih dari satu replika.
 - Custom domain dan sertifikat terkelola di Container Apps.
