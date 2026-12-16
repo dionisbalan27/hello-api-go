@@ -124,6 +124,9 @@ func TestPGNoteStore(t *testing.T) {
 	}
 	defer store.Close()
 
+	if err := store.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
 	n, err := store.Create(ctx, "pg test", "isi")
 	if err != nil {
 		t.Fatal(err)
@@ -132,10 +135,32 @@ func TestPGNoteStore(t *testing.T) {
 	if err != nil || got.Title != "pg test" {
 		t.Fatalf("get: %v %+v", err, got)
 	}
+	list, err := store.List(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	found := false
+	for _, item := range list {
+		if item.ID == n.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("list tidak memuat id %d", n.ID)
+	}
 	if err := store.Delete(ctx, n.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Get(ctx, n.ID); err != errNoteNotFound {
 		t.Fatalf("setelah delete err = %v", err)
+	}
+	if err := store.Delete(ctx, n.ID); err != errNoteNotFound {
+		t.Fatalf("delete kedua err = %v", err)
+	}
+}
+
+func TestPGNoteStoreInvalidURL(t *testing.T) {
+	if _, err := newPGNoteStore(context.Background(), "://bukan-url"); err == nil {
+		t.Fatal("URL tidak valid harus gagal")
 	}
 }
