@@ -112,6 +112,7 @@ dengan header `x-api-key` berisi subscription key product `dev`. Tanpa key: 401.
 Policy di `infra/apim-policy.xml`: rate limit 20 panggilan per 60 detik per subscription key
 (`rate-limit`; tier Consumption menolak `rate-limit-by-key` dan `quota-by-key`), header
 `X-Forwarded-Via` dan `X-Subscription-Id` ke backend, header `Server` dihapus dari respons.
+Smoke test pipeline memastikan 401 tanpa key, 200 dengan key, dan 429 setelah 30 panggilan beruntun.
 Dokumen policy divalidasi ketat oleh APIM: tidak boleh ada komentar di luar `<policies>`,
 dan pesan penolakannya hanya terlihat di `az deployment operation group list` (bagian `details`).
 
@@ -153,6 +154,7 @@ curl http://localhost:3000/notes
 
 Dengan PostgreSQL lokal: `DATABASE_URL=postgres://postgres:pass@localhost:5432/app?sslmode=disable go run .`
 dan `TEST_DATABASE_URL=...` untuk menjalankan tes store PostgreSQL (tanpa itu tes tersebut di-skip).
+Di CI, tes ini selalu jalan: job `test` menyalakan service container `postgres:16-alpine`.
 
 Dengan Docker:
 
@@ -191,3 +193,4 @@ Yang perlu diambil sebelum subscription mati, kalau memang dibutuhkan: data di t
 - Policy APIM lanjutan: validasi JWT (Entra ID), cache respons, transformasi header; developer portal perlu tier Developer.
 - Migrasi skema sebagai langkah deploy terpisah (bukan `CREATE TABLE IF NOT EXISTS` saat startup) begitu ada lebih dari satu replika.
 - Custom domain dan sertifikat terkelola di Container Apps.
+- Setelah subscription di-upgrade: pindahkan PostgreSQL ke region yang sama dengan aplikasi (`POSTGRES_LOCATION=southeastasia`). Nama server ikut hash region, jadi server baru dibuat; pindahkan data dengan `pg_dump`/`pg_restore`, lalu hapus server lama.

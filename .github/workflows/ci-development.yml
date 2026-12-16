@@ -24,6 +24,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: app
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U app"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -34,11 +47,13 @@ jobs:
       - name: Test dengan coverage
         env:
           MIN_COVERAGE: "55"
+          # Service container Postgres di atas; kredensial ini hanya hidup selama job.
+          TEST_DATABASE_URL: postgres://app:app@localhost:5432/app?sslmode=disable
         run: |
           go test -race -coverprofile=cover.out ./...
           TOTAL=$(go tool cover -func=cover.out | awk '/^total:/ {sub("%","",$3); print $3}')
           echo "coverage: $TOTAL% (minimal $MIN_COVERAGE%)"
-          { echo "## Coverage"; echo "- total: **$TOTAL%** (gate $MIN_COVERAGE%)"; echo "- store PostgreSQL tidak dihitung: tesnya hanya jalan bila TEST_DATABASE_URL diisi"; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## Coverage"; echo "- total: **$TOTAL%** (gate $MIN_COVERAGE%)"; echo "- store PostgreSQL ikut dites lewat service container postgres:16"; } >> "$GITHUB_STEP_SUMMARY"
           awk -v t="$TOTAL" -v m="$MIN_COVERAGE" 'BEGIN { if (t+0 < m+0) { print "::error::coverage " t "% di bawah " m "%"; exit 1 } }'
       - name: Lint Bicep
         run: az bicep build --file infra/main.bicep --stdout > /dev/null
@@ -220,5 +235,14 @@ jobs:
           curl -fsS --retry 6 --retry-delay 10 --retry-all-errors -H "x-api-key: $KEY" "$GATEWAY/health"
           echo; curl -fsS -H "x-api-key: $KEY" "$GATEWAY/health/db"
           echo; curl -fsS -H "x-api-key: $KEY" "$GATEWAY/notes"
-          echo; echo "## API Management" >> "$GITHUB_STEP_SUMMARY"
+          echo; echo "== rate limit (20/menit per subscription, harus ada 429) =="
+          LIMITED=0
+          for i in $(seq 1 30); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $KEY" "$GATEWAY/health")
+            [ "$CODE" = "429" ] && LIMITED=$((LIMITED+1))
+          done
+          echo "429 diterima: $LIMITED dari 30 panggilan"
+          [ "$LIMITED" -gt 0 ] || { echo "::error::rate limit tidak aktif"; exit 1; }
+          echo "## API Management" >> "$GITHUB_STEP_SUMMARY"
           echo "- gateway: $GATEWAY (header x-api-key wajib)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- rate limit: $LIMITED respons 429 dari 30 panggilan beruntun" >> "$GITHUB_STEP_SUMMARY"
