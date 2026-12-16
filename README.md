@@ -71,7 +71,24 @@ saat startup (`CREATE TABLE IF NOT EXISTS`).
 | `test`       | gofmt, go vet, go test, lint Bicep. Satu-satunya job yang jalan untuk pull request.                   |
 | `infra`      | `az deployment group create` dengan `infra/main.bicep`. Idempoten; image yang sedang jalan dipertahankan. |
 | `build-push` | Build Dockerfile, push ke ACR dengan tag `<sha8>` dan `development`, cache layer di GitHub.          |
-| `deploy`     | `az containerapp update --image <acr>/hello-api-go:<sha8>` lalu smoke test `/health` dan `/`.        |
+| `deploy`     | `az containerapp update --image <acr>/hello-api-go:<sha8>`, tunggu revisi baru, smoke test `/health`, `/health/db`, `/notes`, lalu lewat gateway APIM dengan subscription key. |
+
+Job `test` juga menjadi gate coverage (minimal 55%, angka tampil di summary run) dan menjalankan `go test -race`.
+
+Workflow kedua, `teardown` (tab Actions → teardown → Run workflow, isi `hapus`), menghapus
+resource group dev. Dependabot membuka PR mingguan untuk Go module, GitHub Actions, dan base image Docker.
+
+## Siklus hidup environment
+
+| Aksi | Cara | Lama |
+| --- | --- | --- |
+| Bangun pertama kali | `bootstrap.sh` sekali, isi secret, push ke `ci/development` | ~15 menit (APIM dan PostgreSQL yang paling lama) |
+| Ubah kode atau infra | push ke `ci/development`; Bicep idempoten, hanya yang berbeda yang diubah | 5–8 menit |
+| Bongkar | workflow `teardown`, lalu purge Key Vault dan APIM di Cloud Shell (perintahnya tercetak di summary) | ~5 menit |
+| Bangun ulang | push ke `ci/development` lagi | ~15 menit |
+| Pindah subscription | `bootstrap.sh` di subscription baru, ganti secret `AZURE_SUBSCRIPTION_ID`, push | ~20 menit |
+
+Karena itu masa trial habis bukan masalah: yang bernilai ada di repo ini, bukan di resource yang sedang hidup.
 
 Padanan dengan pipeline GitLab CI + Kubernetes pada umumnya: `.gitlab-ci.yml` ⇄ workflow ini; registry container lain ⇄ ACR; Helm upgrade ⇄ `az containerapp update`; readiness path ⇄ probe di Bicep.
 
@@ -92,8 +109,11 @@ Padanan dengan pipeline GitLab CI + Kubernetes pada umumnya: `.gitlab-ci.yml` �
 
 Semua endpoint di atas juga tersedia lewat gateway APIM (URL ada di summary job `deploy`),
 dengan header `x-api-key` berisi subscription key product `dev`. Tanpa key: 401.
-Policy di `infra/apim-policy.xml`: rate limit 20 panggilan per 60 detik per key,
-header `X-Forwarded-Via` dan `X-Subscription-Id` ke backend, header `Server` dihapus dari respons.
+Policy di `infra/apim-policy.xml`: rate limit 20 panggilan per 60 detik per key
+(`rate-limit-by-key`, satu-satunya bentuk rate limit di tier Consumption), header
+`X-Forwarded-Via` dan `X-Subscription-Id` ke backend, header `Server` dihapus dari respons.
+Dokumen policy divalidasi ketat oleh APIM: tidak boleh ada komentar di luar `<policies>`,
+dan ekspresi sebaiknya memakai bentuk sederhana (`a != null ? a : b`).
 
 Ambil key (Cloud Shell, sebagai pemilik subscription):
 

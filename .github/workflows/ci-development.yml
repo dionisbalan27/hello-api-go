@@ -31,7 +31,15 @@ jobs:
           go-version-file: go.mod
       - run: gofmt -l . && test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test ./...
+      - name: Test dengan coverage
+        env:
+          MIN_COVERAGE: "55"
+        run: |
+          go test -race -coverprofile=cover.out ./...
+          TOTAL=$(go tool cover -func=cover.out | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "coverage: $TOTAL% (minimal $MIN_COVERAGE%)"
+          { echo "## Coverage"; echo "- total: **$TOTAL%** (gate $MIN_COVERAGE%)"; echo "- store PostgreSQL tidak dihitung: tesnya hanya jalan bila TEST_DATABASE_URL diisi"; } >> "$GITHUB_STEP_SUMMARY"
+          awk -v t="$TOTAL" -v m="$MIN_COVERAGE" 'BEGIN { if (t+0 < m+0) { print "::error::coverage " t "% di bawah " m "%"; exit 1 } }'
       - name: Lint Bicep
         run: az bicep build --file infra/main.bicep --stdout > /dev/null
 

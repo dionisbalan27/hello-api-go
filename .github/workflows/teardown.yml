@@ -1,0 +1,72 @@
+name: teardown
+
+# Menghapus seluruh environment dev (resource group) secara manual dari tab Actions.
+# Dipakai saat environment tidak diperlukan lagi (akhir trial, akhir latihan) atau
+# untuk membuktikan bahwa environment bisa dibangun ulang hanya dengan push ke ci/development.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Ketik "hapus" untuk menghapus resource group rg-hello-api-go-dev'
+        required: true
+        default: ""
+
+env:
+  APP_NAME: hello-api-go
+  ENVIRONMENT: dev
+  AZURE_RESOURCE_GROUP: rg-hello-api-go-dev
+
+permissions:
+  contents: read
+
+jobs:
+  teardown:
+    if: github.event.inputs.confirm == 'hapus'
+    runs-on: ubuntu-latest
+    environment: development
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Catat nama resource yang punya soft delete
+        id: names
+        run: |
+          KV=$(az keyvault list -g "$AZURE_RESOURCE_GROUP" --query "[0].name" -o tsv 2>/dev/null || true)
+          APIM=$(az apim list -g "$AZURE_RESOURCE_GROUP" --query "[0].name" -o tsv 2>/dev/null || true)
+          echo "kv=$KV" >> "$GITHUB_OUTPUT"
+          echo "apim=$APIM" >> "$GITHUB_OUTPUT"
+          echo "Key Vault: ${KV:-<tidak ada>}; APIM: ${APIM:-<tidak ada>}"
+      - name: Hapus resource group
+        run: |
+          if az group show --name "$AZURE_RESOURCE_GROUP" >/dev/null 2>&1; then
+            az group delete --name "$AZURE_RESOURCE_GROUP" --yes
+            echo "resource group $AZURE_RESOURCE_GROUP dihapus"
+          else
+            echo "resource group $AZURE_RESOURCE_GROUP sudah tidak ada"
+          fi
+      - name: Petunjuk purge
+        env:
+          KV: ${{ steps.names.outputs.kv }}
+          APIM: ${{ steps.names.outputs.apim }}
+        run: |
+          # Purge butuh hak di level subscription yang tidak dimiliki identitas pipeline
+          # (role-nya hanya di resource group), jadi dijalankan pemilik subscription di Cloud Shell.
+          {
+            echo "## Teardown selesai"
+            echo
+            echo "Resource group \`$AZURE_RESOURCE_GROUP\` dihapus. Key Vault dan APIM masuk soft delete;"
+            echo "namanya tetap terpakai sampai di-purge. Jalankan di Cloud Shell sebelum membangun ulang:"
+            echo
+            echo '```'
+            [ -n "$KV" ] && echo "az keyvault purge --name $KV"
+            [ -n "$APIM" ] && echo "az apim deletedservice purge --service-name $APIM --location southeastasia"
+            echo '```'
+            echo
+            echo "Bangun ulang: push ke \`ci/development\` (bootstrap.sh hanya perlu bila resource group dibuat di subscription lain)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
