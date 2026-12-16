@@ -109,11 +109,11 @@ Padanan dengan pipeline GitLab CI + Kubernetes pada umumnya: `.gitlab-ci.yml` â‡
 
 Semua endpoint di atas juga tersedia lewat gateway APIM (URL ada di summary job `deploy`),
 dengan header `x-api-key` berisi subscription key product `dev`. Tanpa key: 401.
-Policy di `infra/apim-policy.xml`: rate limit 20 panggilan per 60 detik per key
-(`rate-limit-by-key`, satu-satunya bentuk rate limit di tier Consumption), header
+Policy di `infra/apim-policy.xml`: rate limit 20 panggilan per 60 detik per subscription key
+(`rate-limit`; tier Consumption menolak `rate-limit-by-key` dan `quota-by-key`), header
 `X-Forwarded-Via` dan `X-Subscription-Id` ke backend, header `Server` dihapus dari respons.
 Dokumen policy divalidasi ketat oleh APIM: tidak boleh ada komentar di luar `<policies>`,
-dan ekspresi sebaiknya memakai bentuk sederhana (`a != null ? a : b`).
+dan pesan penolakannya hanya terlihat di `az deployment operation group list` (bagian `details`).
 
 Ambil key (Cloud Shell, sebagai pemilik subscription):
 

@@ -1,7 +1,7 @@
 <policies>
   <inbound>
     <base />
-    <rate-limit-by-key calls="20" renewal-period="60" counter-key="@(context.Subscription != null ? context.Subscription.Id : context.Request.IpAddress)" />
+    <rate-limit calls="20" renewal-period="60" />
     <set-header name="X-Forwarded-Via" exists-action="override">
       <value>azure-apim</value>
     </set-header>
