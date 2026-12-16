@@ -519,4 +519,4 @@ output logAnalyticsWorkspaceId string = logAnalytics.id
 output postgresHost string = postgres.properties.fullyQualifiedDomainName
 output keyVaultName string = keyVault.name
 output apimGatewayUrl string = apim.properties.gatewayUrl
-output apimSubscriptionId string = apimSubscription.id
+output apimName string = apim.name
