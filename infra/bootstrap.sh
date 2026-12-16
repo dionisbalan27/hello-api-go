@@ -24,6 +24,8 @@ az provider register --namespace Microsoft.OperationalInsights --wait
 az provider register --namespace Microsoft.ManagedIdentity --wait
 az provider register --namespace Microsoft.DBforPostgreSQL --wait
 az provider register --namespace Microsoft.KeyVault --wait
+az provider register --namespace Microsoft.ApiManagement --wait
+az provider register --namespace Microsoft.Insights --wait
 
 echo "==> resource group $RG ($LOCATION)"
 az group create --name "$RG" --location "$LOCATION" --tags app=$APP_NAME environment=$ENVIRONMENT --output none

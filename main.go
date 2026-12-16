@@ -2,12 +2,19 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"log"
 	"net/http"
 	"os"
 	"time"
 )
+
+// Spesifikasi OpenAPI disajikan di /openapi.json dan dipakai Bicep (loadTextContent)
+// untuk mengimpor API ke Azure API Management, jadi satu sumber untuk keduanya.
+//
+//go:embed openapi.json
+var openAPISpec []byte
 
 type helloResponse struct {
 	Message     string    `json:"message"`
@@ -20,6 +27,10 @@ func newRouter(store NoteStore) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", helloHandler)
 	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(openAPISpec)
+	})
 	noteHandler{store: store}.register(mux)
 	return mux
 }
