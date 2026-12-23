@@ -10,7 +10,7 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o http .
 
 # Distribution
 
-FROM alpine:3.20 AS runtime
+FROM alpine:3.25 AS runtime
 
 ENV TZ=Asia/Jakarta
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
